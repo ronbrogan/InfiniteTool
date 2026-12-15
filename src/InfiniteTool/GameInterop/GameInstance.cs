@@ -45,6 +45,7 @@ namespace InfiniteTool.GameInterop
     {
         private const string LatestVersion = "6.10021.12835.0";
         private readonly IOffsetProvider offsetProvider;
+        private readonly IDirectActionProvider directActionProvider;
         private readonly ILogger<GameInstance> logger;
         private InfiniteOffsets offsets = new InfiniteOffsets();
         public InfiniteOffsets.Client Engine { get; private set; }
@@ -54,6 +55,11 @@ namespace InfiniteTool.GameInterop
         public InfiniteOffsets GetCurrentOffsets() => offsets;
 
         public int ProcessId { get; private set; }
+
+        // True when attached to a build the injected feature set doesn't support: the tool
+        // recognises the process and enables injection-free direct actions only, but never
+        // injects mombasa or calls game code.
+        public bool DirectOnly { get; private set; }
 
         public RpcRemoteProcess RemoteProcess { get; private set; }
         private IGeneratedUtilities Utilities;
@@ -68,9 +74,10 @@ namespace InfiniteTool.GameInterop
         public event EventHandler<EventArgs>? OnAttach;
         public event EventHandler<EventArgs>? BeforeDetach;
 
-        public GameInstance(IOffsetProvider offsetProvider, ILogger<GameInstance> logger)
+        public GameInstance(IOffsetProvider offsetProvider, IDirectActionProvider directActionProvider, ILogger<GameInstance> logger)
         {
             this.offsetProvider = offsetProvider;
+            this.directActionProvider = directActionProvider;
             this.logger = logger;
             this.RemoteProcess = new RpcRemoteProcess();
         }
@@ -452,19 +459,35 @@ namespace InfiniteTool.GameInterop
                     if (attachedProcess != null && attachedProcess.HasExited)
                     {
                         attachedProcess = null;
-                        this.RemoteProcess.DetachFromProcess();
+                        if (!this.DirectOnly)
+                            this.RemoteProcess.DetachFromProcess();
                         OnProcessDetached();
                     }
 
                     if (attachedProcess == null)
                     {
                         var candidate = HaloProcesses.FindAttachable();
-                        if (candidate != null && AttachGuard(candidate.Process))
+                        if (candidate != null)
                         {
-                            logger.LogInformation("Attaching to {kind} process {pid} at {path}", candidate.Kind, candidate.Process.Id, candidate.ImagePath);
-                            this.RemoteProcess = new RpcRemoteProcess(candidate.Process.Id);
-                            attachedProcess = candidate.Process;
-                            OnProcessAttached(candidate.Process.Id);
+                            var mode = DetermineAttachMode(candidate.Process);
+                            if (mode == AttachMode.Full)
+                            {
+                                logger.LogInformation("Attaching to {kind} process {pid} at {path}", candidate.Kind, candidate.Process.Id, candidate.ImagePath);
+                                this.RemoteProcess = new RpcRemoteProcess(candidate.Process.Id);
+                                this.DirectOnly = false;
+                                attachedProcess = candidate.Process;
+                                OnProcessAttached(candidate.Process.Id);
+                            }
+                            else if (mode == AttachMode.DirectOnly)
+                            {
+                                // Injection-free: recognise the build and enable direct actions, but
+                                // never open a bridge or run game code.
+                                logger.LogInformation("Attaching without injection (direct-only) to {kind} process {pid} at {path}", candidate.Kind, candidate.Process.Id, candidate.ImagePath);
+                                this.DirectOnly = true;
+                                attachedProcess = candidate.Process;
+                                this.ProcessId = candidate.Process.Id;
+                                this.OnAttach?.Invoke(this, new EventArgs());
+                            }
                         }
                     }
                 }
@@ -483,24 +506,30 @@ namespace InfiniteTool.GameInterop
             }
         }
 
-        private bool AttachGuard(Process process)
+        private enum AttachMode { None, Full, DirectOnly }
+
+        private AttachMode DetermineAttachMode(Process process)
         {
             if ((DateTime.Now - process.StartTime).TotalSeconds < 15)
-                return false;
+                return AttachMode.None;
 
             var version = GetGameVersion(process);
             var tmpOffsets = this.offsetProvider.GetOffsets(version);
 
-            if (tmpOffsets == InfiniteOffsets.Unknown)
+            if (tmpOffsets != InfiniteOffsets.Unknown)
             {
-                //MessageBox.Show($"Game Version {version} is not yet supported by this tool");
-                return false; 
+                // Fully supported build: attach and inject as normal.
+                var found = TryGetMainThread(process, tmpOffsets, out _);
+                if (process.HasExited) return AttachMode.None;
+                return found ? AttachMode.Full : AttachMode.None;
             }
 
-            var found = TryGetMainThread(process, tmpOffsets, out var tid);
+            // No injected offsets for this build - but if it has injection-free direct actions
+            // defined, attach in direct-only mode so those (e.g. revert) still work.
+            if (this.directActionProvider.GetActions(version).Count > 0)
+                return AttachMode.DirectOnly;
 
-            if (process.HasExited) return false;
-            return found;
+            return AttachMode.None;
         }
 
         private void OnProcessAttached(int processId)
@@ -525,6 +554,7 @@ namespace InfiniteTool.GameInterop
             this.BeforeDetach?.Invoke(this, new EventArgs());
             logger.LogInformation("Detaching from process {PID}", this.ProcessId);
             this.ProcessId = 0;
+            this.DirectOnly = false;
             this.RevertFlagOffset = 0;
             this.CheckpointFlagAddress = 0;
         }

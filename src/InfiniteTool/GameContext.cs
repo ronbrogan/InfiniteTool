@@ -57,6 +57,10 @@ namespace InfiniteTool
 
         public Expression<Func<GameContext, bool>>? Guard { get; set;}
 
+        // When true this action stays available on direct-only (no-injection) builds; everything
+        // else is disabled there. The action itself is responsible for using an injection-free path.
+        public bool AvailableInDirectMode { get; set; }
+
         public ActionItem(string label, string id, Func<Task> action, Func<bool>? toggleStatusFunc = null)
         {
             this.Label = label;
@@ -68,6 +72,12 @@ namespace InfiniteTool
         public ActionItem WithGuard(Expression<Func<GameContext, bool>> guard)
         {
             this.Guard = guard;
+            return this;
+        }
+
+        public ActionItem AvailableInDirect()
+        {
+            this.AvailableInDirectMode = true;
             return this;
         }
 
@@ -139,11 +149,6 @@ namespace InfiniteTool
 
         public ObservableCollection<ActionItem> Hacks { get; set; }
 
-        // Injection-free actions (plain memory writes). Kept separate from Actions because their
-        // availability doesn't depend on the injected engine client, so they work on builds the
-        // rest of the tool can't attach to.
-        public ObservableCollection<ActionItem> DirectActions { get; set; }
-
         public string PlayerVelocity { get; set; }
 
         public bool ProbablyInGame { get; set; }
@@ -152,6 +157,10 @@ namespace InfiniteTool
         public bool NotInTacMap => !InTacMap;
         public bool InCutscene { get; set; }
         public bool HasProcess { get; set; }
+
+        // Attached to a build with no injected support: only direct-only actions (e.g. revert) are
+        // enabled, everything else stays greyed out (Advanced Mode included).
+        public bool DirectMode { get; set; }
 
         public bool MapResetOnLoad { get; set; } = true;
 
@@ -205,7 +214,9 @@ namespace InfiniteTool
             Actions = new()
             {
                 new ActionItem("Checkpoint", "cp", Instance.TriggerCheckpoint).WithGuard(c => c.NotInTacMap),
-                new ActionItem("Revert", "revert", Instance.TriggerRevert).WithGuard(c => c.NotInTacMap),
+                // Build-adaptive revert: on direct-only builds (no injection) it writes the engine's
+                // revert flags; on fully supported builds it calls game_revert() as before.
+                new ActionItem("Revert", "revert", RevertForCurrentBuild).WithGuard(c => c.NotInTacMap).AvailableInDirect(),
                 new ActionItem("Double Revert", "doubleRevert", Instance.DoubleRevert).WithGuard(c => c.NotInTacMap),
 
                 new ActionItem("Skip Cutscene", "cutsceneSkip", Instance.ForceSkipCutscene).WithGuard(c => c.InCutscene),
@@ -234,20 +245,6 @@ namespace InfiniteTool
             // Register all current action items with hotkeys, etc
             WireUpActions();
 
-            // Injection-free actions are wired independently: they don't use the engine guards
-            // (which require the injected client), and stay available even when not attached.
-            DirectActions = new()
-            {
-                new ActionItem("Revert (no inject)", "revertDirect", () => this.directActionRunner.Run("revertDirect")),
-            };
-
-            foreach (var action in DirectActions)
-            {
-                action.IsEnabled = () => true;
-                KeyBinds.SetupAction(action);
-                action.InvokeCommand = ReactiveCommand.Create(action.Invoke);
-            }
-
             instance.OnAttach += Instance_OnAttach;
             instance.BeforeDetach += Instance_BeforeDetach;
         }
@@ -258,6 +255,7 @@ namespace InfiniteTool
             Dispatcher.UIThread.Invoke(() =>
             {
                 this.HasProcess = false;
+                this.DirectMode = false;
             });
         }
 
@@ -266,6 +264,13 @@ namespace InfiniteTool
             Dispatcher.UIThread.InvokeAsync(async () =>
             {
                 this.HasProcess = true;
+                this.DirectMode = Instance.DirectOnly;
+
+                // Direct-only builds have no injected client, so skip all the injection-based
+                // setup (workspace, toggle polling, periodic engine reads). Only direct actions run.
+                if (this.DirectMode)
+                    return;
+
                 this.allocator = new ArenaAllocator(this.Instance.RemoteProcess, 4 * 1024 * 1024); // 4MB working area
                 this.LoadToggleStates();
                 _ = PeriodicLoop();
@@ -274,23 +279,44 @@ namespace InfiniteTool
 
         private IEnumerable<ActionItem> AllActionItems => Actions.Concat(Skulls).Concat(Hacks);
 
+        private Task RevertForCurrentBuild()
+        {
+            // On direct-only builds the injected engine client isn't available, so write the
+            // revert flags directly; otherwise use the normal injected revert.
+            if (Instance.DirectOnly)
+                return directActionRunner.Run("revert");
+
+            return Instance.TriggerRevert();
+        }
+
+        // Whether an action should currently be clickable. On direct-only builds only actions
+        // flagged AvailableInDirectMode are enabled (and Advanced Mode does not override that,
+        // since the injected paths genuinely don't exist on those builds).
+        private bool ComputeActionEnabled(ActionItem action)
+        {
+            if (this.DirectMode)
+                return this.HasProcess && action.AvailableInDirectMode;
+
+            var guardOk = action.Guard != null ? action.Guard.Compile().Invoke(this) : this.ProbablyInGame;
+            return guardOk || this.AdvancedMode;
+        }
+
         private void WireUpActions()
         {
             KeyBinds.SetupActions(AllActionItems);
 
             foreach(var action in AllActionItems)
             {
-                if(action.Guard != null)
-                {
-                    action.IsEnabled = () => action.Guard.Compile().Invoke(this) || this.AdvancedMode;
-                    action.InvokeCommand = ReactiveCommand.Create(action.Invoke, this.WhenAnyValue(action.Guard, c => c.AdvancedMode, (a, b) => a || b));
-                }
-                else
-                {
-                    // safeguard for hotkey invokes
-                    action.IsEnabled = () => this.ProbablyInGame || this.AdvancedMode;
-                    action.InvokeCommand = ReactiveCommand.Create(action.Invoke, this.WhenAnyValue(c => c.ProbablyInGame, c => c.AdvancedMode, (a, b) => a || b));
-                }
+                action.IsEnabled = () => ComputeActionEnabled(action);
+
+                // Recompute can-execute whenever any relevant context state changes (guards read
+                // InTacMap/InCutscene, plus in-game state, advanced mode and direct-only attach).
+                action.InvokeCommand = ReactiveCommand.Create(
+                    action.Invoke,
+                    this.WhenAnyValue(
+                        c => c.ProbablyInGame, c => c.AdvancedMode, c => c.HasProcess,
+                        c => c.DirectMode, c => c.InTacMap, c => c.InCutscene,
+                        (_, _, _, _, _, _) => ComputeActionEnabled(action)));
             }
         }
 
