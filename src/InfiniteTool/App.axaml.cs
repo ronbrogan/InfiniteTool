@@ -68,6 +68,8 @@ namespace InfiniteTool
                 {
                     services.AddSingleton<MainWindow>();
                     services.AddSingleton<IOffsetProvider, JsonOffsetProvider>();
+                    services.AddSingleton<IDirectActionProvider, JsonDirectActionProvider>();
+                    services.AddSingleton<DirectActionRunner>();
                     services.AddSingleton<GameContext>();
                     services.AddSingleton<GameInstance>();
                     services.AddSingleton<GamePersistence>();

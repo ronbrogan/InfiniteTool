@@ -155,6 +155,7 @@ namespace InfiniteTool.Keybinds
                 bindings["cp"] = (ModifierKeys.None, Key.F9);
                 bindings["revert"] = (ModifierKeys.None, Key.F10);
                 bindings["toggleCheckpointSuppression"] = (ModifierKeys.None, Key.F11);
+                bindings["revertDirect"] = (ModifierKeys.None, Key.F8);
             }
         }
 

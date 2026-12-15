@@ -113,6 +113,20 @@
 					</ItemsControl.ItemTemplate>
 				</ItemsControl>
             </TabItem>
+			<TabItem Header="No-Inject">
+				<ItemsControl ItemsSource="{Binding DirectActions}">
+					<ItemsControl.ItemsPanel>
+						<ItemsPanelTemplate>
+							<UniformGrid Columns="3"/>
+						</ItemsPanelTemplate>
+					</ItemsControl.ItemsPanel>
+					<ItemsControl.ItemTemplate>
+						<DataTemplate>
+							<Button x:Name="{Binding Id}" ContextMenu="{Binding BindingContextMenu}" ToolTip.Tip="{Binding Tooltip}" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Margin="12" HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Content="{Binding LabelAndBinding}" Command="{Binding InvokeCommand}" Background="{Binding BackgroundBrush}"/>
+						</DataTemplate>
+					</ItemsControl.ItemTemplate>
+				</ItemsControl>
+			</TabItem>
 			<TabItem Header="Skulls">
 				<ItemsControl ItemsSource="{Binding Skulls}">
 					<ItemsControl.ItemsPanel>

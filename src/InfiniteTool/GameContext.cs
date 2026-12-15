@@ -115,6 +115,7 @@ namespace InfiniteTool
     public class GameContext
     {
         private readonly ILogger<GameContext> logger;
+        private readonly DirectActionRunner directActionRunner;
         private ArenaAllocator allocator;
 
         public GameInstance Instance { get; private set; }
@@ -138,6 +139,11 @@ namespace InfiniteTool
 
         public ObservableCollection<ActionItem> Hacks { get; set; }
 
+        // Injection-free actions (plain memory writes). Kept separate from Actions because their
+        // availability doesn't depend on the injected engine client, so they work on builds the
+        // rest of the tool can't attach to.
+        public ObservableCollection<ActionItem> DirectActions { get; set; }
+
         public string PlayerVelocity { get; set; }
 
         public bool ProbablyInGame { get; set; }
@@ -157,10 +163,11 @@ namespace InfiniteTool
 
         public bool ReallyAdvancedMode { get; set; }
 
-        public GameContext(GameInstance instance, GamePersistence progression, ILogger<GameContext> logger)
+        public GameContext(GameInstance instance, GamePersistence progression, DirectActionRunner directActionRunner, ILogger<GameContext> logger)
         {
             this.Instance = instance;
             this.Persistence = progression;
+            this.directActionRunner = directActionRunner;
             this.logger = logger;
 
             var tags = Tags.LoadTags();
@@ -226,6 +233,20 @@ namespace InfiniteTool
 
             // Register all current action items with hotkeys, etc
             WireUpActions();
+
+            // Injection-free actions are wired independently: they don't use the engine guards
+            // (which require the injected client), and stay available even when not attached.
+            DirectActions = new()
+            {
+                new ActionItem("Revert (no inject)", "revertDirect", () => this.directActionRunner.Run("revertDirect")),
+            };
+
+            foreach (var action in DirectActions)
+            {
+                action.IsEnabled = () => true;
+                KeyBinds.SetupAction(action);
+                action.InvokeCommand = ReactiveCommand.Create(action.Invoke);
+            }
 
             instance.OnAttach += Instance_OnAttach;
             instance.BeforeDetach += Instance_BeforeDetach;

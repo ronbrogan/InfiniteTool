@@ -431,23 +431,55 @@ namespace InfiniteTool.GameInterop
             this.Utilities.ShowMessage(playerIdThing, stringAddress, 5f);
         }
 
+        private readonly CancellationTokenSource watchCts = new();
+        private Process? attachedProcess;
+
         public void Initialize()
         {
             logger.LogInformation("Setting up context");
-            this.RemoteProcess.ProcessAttached += RemoteProcess_ProcessAttached;
-            this.RemoteProcess.ProcessDetached += RemoteProcess_ProcessDetached;
-            this.RemoteProcess.AttachException += RemoteProcess_AttachException;
+            _ = Task.Run(() => WatchForGame(watchCts.Token));
+        }
 
-            try
+        // Superintendent's own watcher only ever looks at the first process named HaloInfinite, which on
+        // current Steam builds can be the Easy Anti-Cheat launcher or the protected multiplayer game. So
+        // the campaign is picked here from its image path first, and only that process is opened.
+        private async Task WatchForGame(CancellationToken token)
+        {
+            while (!token.IsCancellationRequested)
             {
-                this.RemoteProcess.Attach(AttachGuard, "HaloInfinite");
-            }
-            catch (Win32Exception ex)
-            {
-                if (ex.NativeErrorCode == 0x5/*ACCESS_DENIED*/)
+                try
+                {
+                    if (attachedProcess != null && attachedProcess.HasExited)
+                    {
+                        attachedProcess = null;
+                        this.RemoteProcess.DetachFromProcess();
+                        OnProcessDetached();
+                    }
+
+                    if (attachedProcess == null)
+                    {
+                        var candidate = HaloProcesses.FindAttachable();
+                        if (candidate != null && AttachGuard(candidate.Process))
+                        {
+                            logger.LogInformation("Attaching to {kind} process {pid} at {path}", candidate.Kind, candidate.Process.Id, candidate.ImagePath);
+                            this.RemoteProcess = new RpcRemoteProcess(candidate.Process.Id);
+                            attachedProcess = candidate.Process;
+                            OnProcessAttached(candidate.Process.Id);
+                        }
+                    }
+                }
+                catch (Win32Exception ex) when (ex.NativeErrorCode == 0x5/*ACCESS_DENIED*/)
                 {
                     App.RestartAsAdmin();
+                    return;
                 }
+                catch (Exception ex)
+                {
+                    this.logger.LogError(ex, "Process attach failed");
+                }
+
+                try { await Task.Delay(1000, token); }
+                catch (OperationCanceledException) { return; }
             }
         }
 
@@ -471,36 +503,24 @@ namespace InfiniteTool.GameInterop
             return found;
         }
 
-        private void RemoteProcess_AttachException(object? sender, AttachExceptionArgs e)
+        private void OnProcessAttached(int processId)
         {
-            if (e.Exception is Win32Exception w32ex && w32ex.NativeErrorCode == 0x5/*ACCESS_DENIED*/)
+            if (ProcessId == processId)
             {
-                App.RestartAsAdmin();
-            }
-            else
-            {
-                this.logger.LogError(e.Exception, "ProcessAttach exception, pid {pid}", e.ProcessId);
-            }
-        }
-
-        private void RemoteProcess_ProcessAttached(object? sender, ProcessAttachArgs e)
-        {
-            if (ProcessId == e.ProcessId)
-            {
-                logger.LogWarning("Redundant process attach callback fired for pid {PID}", e.ProcessId);
+                logger.LogWarning("Redundant process attach callback fired for pid {PID}", processId);
                 return;
             }
 
-            var proc = e.Process.Process;
+            var proc = this.RemoteProcess.Process;
 
             logger.LogInformation("Attaching to {exe}, version: {version}", proc?.MainModule?.FileName, proc?.MainModule?.FileVersionInfo.ToString());
 
-            this.ProcessId = e.ProcessId;
+            this.ProcessId = processId;
             this.Bootstrap();
             this.OnAttach?.Invoke(this, new EventArgs());
         }
 
-        private void RemoteProcess_ProcessDetached(object? sender, EventArgs e)
+        private void OnProcessDetached()
         {
             this.BeforeDetach?.Invoke(this, new EventArgs());
             logger.LogInformation("Detaching from process {PID}", this.ProcessId);
@@ -752,6 +772,7 @@ namespace InfiniteTool.GameInterop
             {
                 if (disposing)
                 {
+                    this.watchCts.Cancel();
                     this.allocator?.Dispose();
                     this.RemoteProcess.EjectMombasa();
                     this.RemoteProcess?.Dispose();

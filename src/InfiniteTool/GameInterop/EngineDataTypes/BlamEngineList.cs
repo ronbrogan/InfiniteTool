@@ -111,7 +111,7 @@ namespace InfiniteTool.GameInterop.EngineDataTypes
 				return result;
 			}
 
-			proc.ReadSpanAt<byte>(this.head + sizeof(T) * index, MemoryMarshal.AsBytes<T>(result));
+			proc.ReadSpanAt<byte>(this.head + sizeof(T) * index, MemoryMarshal.AsBytes(result.AsSpan()));
 			return result;
 		}
 
