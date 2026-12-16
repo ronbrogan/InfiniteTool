@@ -715,7 +715,10 @@ namespace InfiniteTool.GameInterop
             var magic = this.Engine.ReadThreadLocalStaticInitializer();
 
             this.RemoteProcess.ReadAt(tlp, out nint tlMem);
-            this.RemoteProcess.WriteAt(tlMem + 32, magic);
+            // The per-thread ticket slot in the static TLS block differs by build (speedrun 0x20,
+            // current-patch 0x10). Use the per-build value, defaulting to 0x20 when unset.
+            var staticTlsSlot = this.offsets.StaticTlsSlotOffset != 0 ? this.offsets.StaticTlsSlotOffset : 32;
+            this.RemoteProcess.WriteAt(tlMem + staticTlsSlot, magic);
             this.RemoteProcess.WriteAt<byte>(tlMem + 320, 1);
             this.RemoteProcess.WriteAt<byte>(tlMem + 325, 0);
         }

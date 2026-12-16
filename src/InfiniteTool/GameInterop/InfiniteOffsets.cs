@@ -109,6 +109,10 @@ namespace InfiniteTool
 
         public Ptr<nint> ThreadLocalStaticInitializer { get; set; }
 
+        // Offset within the static TLS block where the per-thread ticket lives. Differs by build
+        // (speedrun 0x20, current-patch 0x10). SetupStaticTls defaults to 0x20 when this is 0/unset.
+        public nint StaticTlsSlotOffset { get; set; }
+
         public Fun<nint> Engine_GetCurrentTime { get; set; }
 
         [ParamNames("ptrToVector3", "player")]

@@ -1,0 +1,28 @@
+{
+  // Current-patch campaign build (6.10026.18197.0) injected-path offsets. WORK IN PROGRESS.
+  // Image-base-relative RVAs; the tool resolves the live base at runtime.
+  // Presence of this file switches the tool to the Full (injected) attach path for this build.
+
+  // --- injection infrastructure (validated) ---
+  "ThreadTable": "0x3ED0110",                 // confirmed live (Stage A bridge read)
+  "ThreadLocalStaticInitializer": "0x398b9f8", // thread-ticket counter; cross-validated in two dumps
+  "StaticTlsSlotOffset": "0x10",              // retail TLS ticket slot (defaults to 0x20 = speedrun when unset)
+                                              // NOTE: retail stores the ticket at TLS block +0x10 (speedrun used +0x20)
+
+  // --- HS script-command handlers, extracted from the registration table (regscan) ---
+  "game_save_fast": "0x237fc40",
+  "game_revert": "0x1c80498",
+  "map_reset": "0x1c80348",
+  "player_get": "0x21bbff8",
+  "object_set_shield": "0x21bbbf0",
+  "object_set_physics": "0x2999580",
+  "ai_enable": "0x1f78a44",
+  "ai_kill_all": "0x1fa5238",
+  "game_difficulty": "0x211eb24",
+  "composer_debug_cinematic_skip": "0x213e280",
+  "cinematic_in_progress": "0x43b528"
+
+  // TODO (needed for the full tool, not for the checkpoint test): Object_SetObjectCannotTakeDamage,
+  // ShowMessage path, GetGameTimeGlobalsAddress, LoadScreenActive, IsInCampaignMenu,
+  // Level_IsCurrentNameEqual, MainMenuScenarioName, TacMapClosedFlag, InCageFlag, Engine_GetCurrentTime, etc.
+}
