@@ -57,10 +57,6 @@ namespace InfiniteTool
 
         public Expression<Func<GameContext, bool>>? Guard { get; set;}
 
-        // When true this action stays available on direct-only (no-injection) builds; everything
-        // else is disabled there. The action itself is responsible for using an injection-free path.
-        public bool AvailableInDirectMode { get; set; }
-
         public ActionItem(string label, string id, Func<Task> action, Func<bool>? toggleStatusFunc = null)
         {
             this.Label = label;
@@ -72,12 +68,6 @@ namespace InfiniteTool
         public ActionItem WithGuard(Expression<Func<GameContext, bool>> guard)
         {
             this.Guard = guard;
-            return this;
-        }
-
-        public ActionItem AvailableInDirect()
-        {
-            this.AvailableInDirectMode = true;
             return this;
         }
 
@@ -125,7 +115,6 @@ namespace InfiniteTool
     public class GameContext
     {
         private readonly ILogger<GameContext> logger;
-        private readonly DirectActionRunner directActionRunner;
         private ArenaAllocator allocator;
 
         public GameInstance Instance { get; private set; }
@@ -158,11 +147,10 @@ namespace InfiniteTool
         public bool InCutscene { get; set; }
         public bool HasProcess { get; set; }
 
-        // Attached to a build with no injected support: only direct-only actions (e.g. revert) are
-        // enabled, everything else stays greyed out (Advanced Mode included).
-        public bool DirectMode { get; set; }
-
         public bool MapResetOnLoad { get; set; } = true;
+
+        // off = still reload on a different map, but let the player restart the mission themselves
+        public bool RestartMissionOnLoad { get; set; } = true;
 
         public bool ShouldPersistToggles { get; set; }
 
@@ -172,11 +160,10 @@ namespace InfiniteTool
 
         public bool ReallyAdvancedMode { get; set; }
 
-        public GameContext(GameInstance instance, GamePersistence progression, DirectActionRunner directActionRunner, ILogger<GameContext> logger)
+        public GameContext(GameInstance instance, GamePersistence progression, ILogger<GameContext> logger)
         {
             this.Instance = instance;
             this.Persistence = progression;
-            this.directActionRunner = directActionRunner;
             this.logger = logger;
 
             var tags = Tags.LoadTags();
@@ -214,9 +201,7 @@ namespace InfiniteTool
             Actions = new()
             {
                 new ActionItem("Checkpoint", "cp", Instance.TriggerCheckpoint).WithGuard(c => c.NotInTacMap),
-                // Build-adaptive revert: on direct-only builds (no injection) it writes the engine's
-                // revert flags; on fully supported builds it calls game_revert() as before.
-                new ActionItem("Revert", "revert", RevertForCurrentBuild).WithGuard(c => c.NotInTacMap).AvailableInDirect(),
+                new ActionItem("Revert", "revert", Instance.TriggerRevert).WithGuard(c => c.NotInTacMap),
                 new ActionItem("Double Revert", "doubleRevert", Instance.DoubleRevert).WithGuard(c => c.NotInTacMap),
 
                 new ActionItem("Skip Cutscene", "cutsceneSkip", Instance.ForceSkipCutscene).WithGuard(c => c.InCutscene),
@@ -255,7 +240,6 @@ namespace InfiniteTool
             Dispatcher.UIThread.Invoke(() =>
             {
                 this.HasProcess = false;
-                this.DirectMode = false;
             });
         }
 
@@ -264,13 +248,6 @@ namespace InfiniteTool
             Dispatcher.UIThread.InvokeAsync(async () =>
             {
                 this.HasProcess = true;
-                this.DirectMode = Instance.DirectOnly;
-
-                // Direct-only builds have no injected client, so skip all the injection-based
-                // setup (workspace, toggle polling, periodic engine reads). Only direct actions run.
-                if (this.DirectMode)
-                    return;
-
                 this.allocator = new ArenaAllocator(this.Instance.RemoteProcess, 4 * 1024 * 1024); // 4MB working area
                 this.LoadToggleStates();
                 _ = PeriodicLoop();
@@ -279,44 +256,23 @@ namespace InfiniteTool
 
         private IEnumerable<ActionItem> AllActionItems => Actions.Concat(Skulls).Concat(Hacks);
 
-        private Task RevertForCurrentBuild()
-        {
-            // On direct-only builds the injected engine client isn't available, so write the
-            // revert flags directly; otherwise use the normal injected revert.
-            if (Instance.DirectOnly)
-                return directActionRunner.Run("revert");
-
-            return Instance.TriggerRevert();
-        }
-
-        // Whether an action should currently be clickable. On direct-only builds only actions
-        // flagged AvailableInDirectMode are enabled (and Advanced Mode does not override that,
-        // since the injected paths genuinely don't exist on those builds).
-        private bool ComputeActionEnabled(ActionItem action)
-        {
-            if (this.DirectMode)
-                return this.HasProcess && action.AvailableInDirectMode;
-
-            var guardOk = action.Guard != null ? action.Guard.Compile().Invoke(this) : this.ProbablyInGame;
-            return guardOk || this.AdvancedMode;
-        }
-
         private void WireUpActions()
         {
             KeyBinds.SetupActions(AllActionItems);
 
             foreach(var action in AllActionItems)
             {
-                action.IsEnabled = () => ComputeActionEnabled(action);
-
-                // Recompute can-execute whenever any relevant context state changes (guards read
-                // InTacMap/InCutscene, plus in-game state, advanced mode and direct-only attach).
-                action.InvokeCommand = ReactiveCommand.Create(
-                    action.Invoke,
-                    this.WhenAnyValue(
-                        c => c.ProbablyInGame, c => c.AdvancedMode, c => c.HasProcess,
-                        c => c.DirectMode, c => c.InTacMap, c => c.InCutscene,
-                        (_, _, _, _, _, _) => ComputeActionEnabled(action)));
+                if(action.Guard != null)
+                {
+                    action.IsEnabled = () => action.Guard.Compile().Invoke(this) || this.AdvancedMode;
+                    action.InvokeCommand = ReactiveCommand.Create(action.Invoke, this.WhenAnyValue(action.Guard, c => c.AdvancedMode, (a, b) => a || b));
+                }
+                else
+                {
+                    // safeguard for hotkey invokes
+                    action.IsEnabled = () => this.ProbablyInGame || this.AdvancedMode;
+                    action.InvokeCommand = ReactiveCommand.Create(action.Invoke, this.WhenAnyValue(c => c.ProbablyInGame, c => c.AdvancedMode, (a, b) => a || b));
+                }
             }
         }
 
@@ -403,22 +359,10 @@ namespace InfiniteTool
 
             async Task EnforceEquipment(nint player)
             {
-                var p = this.Persistence.GetEquipementRefreshPersistence();
+                if (this.Instance.GetCurrentOffsets()?.Unit_GetEquipmentIndexByAbilityType == null)
+                    return;
 
-                var walllevel = p.First(e => e.KeyName == "schematic_wall");
-
-                if (walllevel.GlobalValue != 0)
-                {
-                    // we should have dropwall
-                    var dropwallIndex = this.Instance.Engine.Unit_GetEquipmentIndexByAbilityType(player, 0);
-
-                    if (dropwallIndex == -1)
-                    {
-                        // we don't have a dropwall tho
-
-                        await this.Persistence.RefreshEquipment();
-                    }
-                }
+                await this.Persistence.EnforceDropWall(player);
             }
 
             void PersistToggleStates()
@@ -533,6 +477,7 @@ namespace InfiniteTool
 
             uint? loadedMapId = null;
             uint? loadedSpawnId = null;
+            var loadedStoryComplete = false;
 
             if (result != null)
             {
@@ -541,12 +486,13 @@ namespace InfiniteTool
 
                 loadedMapId = prog.Entries.FirstOrDefault(e => e.KeyName == PersistenceKeys.CampfireMapId)?.GlobalValue;
                 loadedSpawnId = prog.Entries.FirstOrDefault(e => e.KeyName == PersistenceKeys.CampfireSpawnId)?.GlobalValue;
+                loadedStoryComplete = prog.Entries.FirstOrDefault(e => e.KeyName == "campfire_golden_path_complete")?.GlobalValue == 1;
 
                 this.Persistence.SetProgress(prog.Entries);
             }
 
             if (this.MapResetOnLoad)
-                this.Instance.ResetOrLaunchMap(loadedMapId, loadedSpawnId);
+                await this.Instance.ResetOrLaunchMap(loadedMapId, loadedSpawnId, loadedStoryComplete, this.RestartMissionOnLoad);
         }
     }
 }

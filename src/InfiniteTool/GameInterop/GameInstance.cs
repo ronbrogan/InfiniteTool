@@ -45,7 +45,6 @@ namespace InfiniteTool.GameInterop
     {
         private const string LatestVersion = "6.10021.12835.0";
         private readonly IOffsetProvider offsetProvider;
-        private readonly IDirectActionProvider directActionProvider;
         private readonly ILogger<GameInstance> logger;
         private InfiniteOffsets offsets = new InfiniteOffsets();
         public InfiniteOffsets.Client Engine { get; private set; }
@@ -55,11 +54,6 @@ namespace InfiniteTool.GameInterop
         public InfiniteOffsets GetCurrentOffsets() => offsets;
 
         public int ProcessId { get; private set; }
-
-        // True when attached to a build the injected feature set doesn't support: the tool
-        // recognises the process and enables injection-free direct actions only, but never
-        // injects mombasa or calls game code.
-        public bool DirectOnly { get; private set; }
 
         public RpcRemoteProcess RemoteProcess { get; private set; }
         private IGeneratedUtilities Utilities;
@@ -74,10 +68,9 @@ namespace InfiniteTool.GameInterop
         public event EventHandler<EventArgs>? OnAttach;
         public event EventHandler<EventArgs>? BeforeDetach;
 
-        public GameInstance(IOffsetProvider offsetProvider, IDirectActionProvider directActionProvider, ILogger<GameInstance> logger)
+        public GameInstance(IOffsetProvider offsetProvider, ILogger<GameInstance> logger)
         {
             this.offsetProvider = offsetProvider;
-            this.directActionProvider = directActionProvider;
             this.logger = logger;
             this.RemoteProcess = new RpcRemoteProcess();
         }
@@ -86,10 +79,10 @@ namespace InfiniteTool.GameInterop
         {
             try
             {
-                if (!Engine.IsInCampaignMenu())
+                if (this.offsets.IsInCampaignMenu != null && !Engine.IsInCampaignMenu())
                     return false;
 
-                if (Engine.LoadScreenActive())
+                if (this.offsets.LoadScreenActive != null && Engine.LoadScreenActive())
                     return false;
 
                 if (this.InMainMenu())
@@ -102,6 +95,9 @@ namespace InfiniteTool.GameInterop
 
         public bool InMainMenu()
         {
+            if (this.offsets.Level_IsCurrentNameEqual == null || this.offsets.MainMenuScenarioName == 0)
+                return false;
+
             return Engine.Level_IsCurrentNameEqual(this.RemoteProcess.GetBaseOffset() + this.offsets.MainMenuScenarioName);
         }
 
@@ -109,10 +105,10 @@ namespace InfiniteTool.GameInterop
         {
             try
             {
-                if (!Engine.IsInCampaignMenu())
+                if (this.offsets.IsInCampaignMenu != null && !Engine.IsInCampaignMenu())
                     return false;
 
-                if (Engine.LoadScreenActive())
+                if (this.offsets.LoadScreenActive != null && Engine.LoadScreenActive())
                     return false;
 
                 //if (Engine.composer_show_scene_is_playing())
@@ -121,7 +117,14 @@ namespace InfiniteTool.GameInterop
                 //if (Engine.cinematic_in_progress())
                 //    return true;
 
-                if(Engine.ReadInCageFlag())
+                if (this.offsets.InCageFlag.Base == 0)
+                {
+                    // no cage flag on current patch, but these work fine there
+                    return (this.offsets.cinematic_in_progress != null && Engine.cinematic_in_progress())
+                        || (this.offsets.composer_show_scene_is_playing != null && Engine.composer_show_scene_is_playing());
+                }
+
+                if (Engine.ReadInCageFlag())
                     return true;
             }
             catch { return false; }
@@ -133,7 +136,7 @@ namespace InfiniteTool.GameInterop
         {
             try
             {
-                this.RemoteProcess.ReadAt<GameTimeGlobals>(Engine.GetGameTimeGlobalsAddress(), out var timeGlobals);
+                this.RemoteProcess.ReadAt<GameTimeGlobals>(GetGameTimeGlobalsAddress(), out var timeGlobals);
 
                 return timeGlobals.Suspended != 0;
             }
@@ -158,7 +161,7 @@ namespace InfiniteTool.GameInterop
             await Operation("Reverting", () =>
             {
                 var player = Engine.player_get(0);
-                Engine.Object_SetObjectCannotTakeDamage(player, true);
+                SetCannotTakeDamage(player, true);
                 Engine.object_set_shield(player, 1f);
                 Engine.game_revert();
             });
@@ -169,7 +172,7 @@ namespace InfiniteTool.GameInterop
             await Operation("Double reverting", () =>
             {
                 var player = Engine.player_get(0);
-                Engine.Object_SetObjectCannotTakeDamage(player, true);
+                SetCannotTakeDamage(player, true);
                 Engine.object_set_shield(player, 1f);
                 var cpInfo = Engine.ReadCheckpointInfo();
                 cpInfo.CurrentSlot ^= 1;
@@ -205,7 +208,7 @@ namespace InfiniteTool.GameInterop
                 var invuln = PlayerIsInvulnerable() ? 0 : 1;
                 this.logger.LogInformation($"Invuln requested, val: {invuln}");
                 var player = Engine.player_get(0);
-                Engine.Object_SetObjectCannotTakeDamage(player, invuln == 1);
+                SetCannotTakeDamage(player, invuln == 1);
                 ShowMessage($" Invuln [{(invuln == 1 ? "ON" : "OFF")}]");
             });
         }
@@ -216,18 +219,64 @@ namespace InfiniteTool.GameInterop
             return Engine.Object_GetObjectCannotTakeDamage(player);
         }
 
+        // current patch inlines the wrapper and the HS handler crashes if called directly,
+        // so resolve the object ourselves and call the worker (value is inverted)
+        private void SetCannotTakeDamage(nint playerId, bool value)
+        {
+            if (this.offsets.ObjectDatumResolver != 0 && this.offsets.SetCannotTakeDamageWorker != 0)
+            {
+                var baseOffset = this.RemoteProcess.GetBaseOffset();
+                var idAddr = this.allocator.Allocate(sizeof(int));
+                this.RemoteProcess.WriteAt<int>(idAddr, (int)playerId);
+
+                var obj = this.RemoteProcess.CallFunctionAt<nint>(baseOffset + this.offsets.ObjectDatumResolver,
+                    idAddr, null, null, null, null, null, null, null, null, null, null).Item2;
+                if (obj == 0)
+                    return;
+
+                this.RemoteProcess.CallFunctionAt<nint>(baseOffset + this.offsets.SetCannotTakeDamageWorker,
+                    obj, (nint)(value ? 0 : 1), null, null, null, null, null, null, null, null, null);
+                return;
+            }
+
+            Engine.Object_SetObjectCannotTakeDamage(playerId, value);
+        }
+
+        // same deal as above, the worker takes the flag inverted
+        private void SetObjectPhysics(nint objectId, bool physics)
+        {
+            if (this.offsets.SetObjectPhysicsWorker != 0)
+            {
+                if ((int)objectId == -1)
+                    return;
+
+                this.RemoteProcess.CallFunctionAt<nint>(this.RemoteProcess.GetBaseOffset() + this.offsets.SetObjectPhysicsWorker,
+                    objectId, (nint)(physics ? 0 : 1), null, null, null, null, null, null, null, null, null);
+                return;
+            }
+
+            Engine.object_set_physics(objectId, physics);
+        }
+
         public async Task RestockPlayer()
         {
             await Operation("Restocking player", () =>
             {
                 var player = Engine.player_get(0);
                 Engine.Unit_RefillAmmo(player);
-                Engine.Unit_RefillGrenades(player, 1);
-                Engine.Unit_RefillGrenades(player, 2);
-                Engine.Unit_RefillGrenades(player, 3);
-                Engine.Unit_RefillGrenades(player, 4);
+
+                if (this.offsets.Unit_RefillGrenades != null)
+                {
+                    Engine.Unit_RefillGrenades(player, 1);
+                    Engine.Unit_RefillGrenades(player, 2);
+                    Engine.Unit_RefillGrenades(player, 3);
+                    Engine.Unit_RefillGrenades(player, 4);
+                }
             });
         }
+
+        // collectibleStateEnum.collected
+        private const byte CollectibleCollected = 10;
 
         public async Task UnlockAllEquipment()
         {
@@ -241,7 +290,8 @@ namespace InfiniteTool.GameInterop
                 RemoteProcess.WriteAt(valAddr, (byte)255);
                 UnlockEquipment(stringAddr, resultAddr, valAddr);
 
-                RemoteProcess.WriteAt(valAddr, (byte)255);
+                // has to be exactly 'collected' or the equipment gets dropped on the next load
+                RemoteProcess.WriteAt(valAddr, CollectibleCollected);
                 NoticeDeadSpartans(stringAddr, resultAddr, valAddr);
                     
             });
@@ -380,13 +430,25 @@ namespace InfiniteTool.GameInterop
             var pauseState = GameTimeIsPaused();
             await Operation(!pauseState ? "Freezing time" : "Thawing time", () =>
             {
-                Engine.Game_TimeSetPaused(!pauseState);
+                if (this.offsets.GameTimeGlobalsResolverImport != 0)
+                {
+                    // no Game_TimeSetPaused on current patch, zeroing the time multiplier does the same thing
+                    var addr = GetGameTimeGlobalsAddress();
+                    this.RemoteProcess.WriteAt<float>(addr + GameTimeGlobals.GameTimeMultiplierOffset, !pauseState ? 0f : 1f);
+                }
+                else
+                {
+                    Engine.Game_TimeSetPaused(!pauseState);
+                }
             });
         }
 
         internal bool GameTimeIsPaused()
         {
-            this.RemoteProcess.ReadAt<GameTimeGlobals>(Engine.GetGameTimeGlobalsAddress(), out var timeGlobals);
+            this.RemoteProcess.ReadAt<GameTimeGlobals>(GetGameTimeGlobalsAddress(), out var timeGlobals);
+
+            if (this.offsets.GameTimeGlobalsResolverImport != 0)
+                return timeGlobals.GameTimeMultiplier == 0;
 
             return timeGlobals.Suspended == 0x0040;
         }
@@ -418,15 +480,38 @@ namespace InfiniteTool.GameInterop
         {
             await Operation($"Toggling skull {name}", async () =>
             {
-                var en = this.Engine.is_skull_active(id);
-                this.Engine.skull_enable(id, !en);
+                var engineId = id + (int)this.offsets.SkullIdOffset;
+                var en = this.Engine.is_skull_active(engineId);
+                SetSkullEnabled(engineId, !en);
                 ShowMessage($"   [{(!en ? "ON" : "OFF")}]");
             });
         }
 
         internal bool GetSkullState(int id)
         {
-            return Engine.is_skull_active(id);
+            return Engine.is_skull_active(id + (int)this.offsets.SkullIdOffset);
+        }
+
+        // skull_enable is gone on current patch, so do what selecting a skull does instead
+        private void SetSkullEnabled(int engineId, bool enable)
+        {
+            if (this.offsets.SkullOptionsWordOffset != 0)
+            {
+                var bit = (ushort)(1 << engineId);
+
+                var optionsWord = this.Engine.GetGameStateFlagsBase() + this.offsets.SkullOptionsWordOffset;
+                this.RemoteProcess.ReadAt<ushort>(optionsWord, out var opt);
+                this.RemoteProcess.WriteAt<ushort>(optionsWord, enable ? (ushort)(opt | bit) : (ushort)(opt & ~bit));
+
+                var runtimeWord = this.Engine.GetSkullStateBase() + this.offsets.SkullRuntimeWordOffset;
+                this.RemoteProcess.ReadAt<ushort>(runtimeWord, out var rt);
+                this.RemoteProcess.WriteAt<ushort>(runtimeWord, enable ? (ushort)(rt | bit) : (ushort)(rt & ~bit));
+
+                this.Engine.ApplySkullState(runtimeWord);
+                return;
+            }
+
+            this.Engine.skull_enable(engineId, enable);
         }
 
         public void ShowMessage(string message)
@@ -447,9 +532,8 @@ namespace InfiniteTool.GameInterop
             _ = Task.Run(() => WatchForGame(watchCts.Token));
         }
 
-        // Superintendent's own watcher only ever looks at the first process named HaloInfinite, which on
-        // current Steam builds can be the Easy Anti-Cheat launcher or the protected multiplayer game. So
-        // the campaign is picked here from its image path first, and only that process is opened.
+        // superintendent only looks at the first HaloInfinite process, which can be the EAC launcher
+        // or multiplayer on steam, so pick out the campaign one ourselves
         private async Task WatchForGame(CancellationToken token)
         {
             while (!token.IsCancellationRequested)
@@ -459,35 +543,19 @@ namespace InfiniteTool.GameInterop
                     if (attachedProcess != null && attachedProcess.HasExited)
                     {
                         attachedProcess = null;
-                        if (!this.DirectOnly)
-                            this.RemoteProcess.DetachFromProcess();
+                        this.RemoteProcess.DetachFromProcess();
                         OnProcessDetached();
                     }
 
                     if (attachedProcess == null)
                     {
                         var candidate = HaloProcesses.FindAttachable();
-                        if (candidate != null)
+                        if (candidate != null && AttachGuard(candidate.Process))
                         {
-                            var mode = DetermineAttachMode(candidate.Process);
-                            if (mode == AttachMode.Full)
-                            {
-                                logger.LogInformation("Attaching to {kind} process {pid} at {path}", candidate.Kind, candidate.Process.Id, candidate.ImagePath);
-                                this.RemoteProcess = new RpcRemoteProcess(candidate.Process.Id);
-                                this.DirectOnly = false;
-                                attachedProcess = candidate.Process;
-                                OnProcessAttached(candidate.Process.Id);
-                            }
-                            else if (mode == AttachMode.DirectOnly)
-                            {
-                                // Injection-free: recognise the build and enable direct actions, but
-                                // never open a bridge or run game code.
-                                logger.LogInformation("Attaching without injection (direct-only) to {kind} process {pid} at {path}", candidate.Kind, candidate.Process.Id, candidate.ImagePath);
-                                this.DirectOnly = true;
-                                attachedProcess = candidate.Process;
-                                this.ProcessId = candidate.Process.Id;
-                                this.OnAttach?.Invoke(this, new EventArgs());
-                            }
+                            logger.LogInformation("Attaching to {kind} process {pid} at {path}", candidate.Kind, candidate.Process.Id, candidate.ImagePath);
+                            this.RemoteProcess = new RpcRemoteProcess(candidate.Process.Id);
+                            attachedProcess = candidate.Process;
+                            OnProcessAttached(candidate.Process.Id);
                         }
                     }
                 }
@@ -506,30 +574,24 @@ namespace InfiniteTool.GameInterop
             }
         }
 
-        private enum AttachMode { None, Full, DirectOnly }
-
-        private AttachMode DetermineAttachMode(Process process)
+        private bool AttachGuard(Process process)
         {
             if ((DateTime.Now - process.StartTime).TotalSeconds < 15)
-                return AttachMode.None;
+                return false;
 
             var version = GetGameVersion(process);
             var tmpOffsets = this.offsetProvider.GetOffsets(version);
 
-            if (tmpOffsets != InfiniteOffsets.Unknown)
+            if (tmpOffsets == InfiniteOffsets.Unknown)
             {
-                // Fully supported build: attach and inject as normal.
-                var found = TryGetMainThread(process, tmpOffsets, out _);
-                if (process.HasExited) return AttachMode.None;
-                return found ? AttachMode.Full : AttachMode.None;
+                //MessageBox.Show($"Game Version {version} is not yet supported by this tool");
+                return false; 
             }
 
-            // No injected offsets for this build - but if it has injection-free direct actions
-            // defined, attach in direct-only mode so those (e.g. revert) still work.
-            if (this.directActionProvider.GetActions(version).Count > 0)
-                return AttachMode.DirectOnly;
+            var found = TryGetMainThread(process, tmpOffsets, out var tid);
 
-            return AttachMode.None;
+            if (process.HasExited) return false;
+            return found;
         }
 
         private void OnProcessAttached(int processId)
@@ -554,7 +616,6 @@ namespace InfiniteTool.GameInterop
             this.BeforeDetach?.Invoke(this, new EventArgs());
             logger.LogInformation("Detaching from process {PID}", this.ProcessId);
             this.ProcessId = 0;
-            this.DirectOnly = false;
             this.RevertFlagOffset = 0;
             this.CheckpointFlagAddress = 0;
         }
@@ -715,12 +776,22 @@ namespace InfiniteTool.GameInterop
             var magic = this.Engine.ReadThreadLocalStaticInitializer();
 
             this.RemoteProcess.ReadAt(tlp, out nint tlMem);
-            // The per-thread ticket slot in the static TLS block differs by build (speedrun 0x20,
-            // current-patch 0x10). Use the per-build value, defaulting to 0x20 when unset.
             var staticTlsSlot = this.offsets.StaticTlsSlotOffset != 0 ? this.offsets.StaticTlsSlotOffset : 32;
-            this.RemoteProcess.WriteAt(tlMem + staticTlsSlot, magic);
-            this.RemoteProcess.WriteAt<byte>(tlMem + 320, 1);
-            this.RemoteProcess.WriteAt<byte>(tlMem + 325, 0);
+
+            if (this.offsets.StaticTlsThreadFlagOffset != 0)
+            {
+                // current patch: the epoch is only 4 bytes, other per-thread state sits right after it
+                this.RemoteProcess.WriteAt<int>(tlMem + staticTlsSlot, (int)magic);
+
+                // engine thread flag, physics/lock code checks it
+                this.RemoteProcess.WriteAt<byte>(tlMem + this.offsets.StaticTlsThreadFlagOffset, 1);
+            }
+            else
+            {
+                this.RemoteProcess.WriteAt(tlMem + staticTlsSlot, magic);
+                this.RemoteProcess.WriteAt<byte>(tlMem + 320, 1);
+                this.RemoteProcess.WriteAt<byte>(tlMem + 325, 0);
+            }
         }
 
         private unsafe void SyncTlsSlots()
@@ -889,22 +960,98 @@ namespace InfiniteTool.GameInterop
             await Operation("Skipping CS", () => this.Engine.composer_debug_cinematic_skip(), "Skip cutscene requested");
         }
 
-        internal void ResetOrLaunchMap(uint? loadedMapId, uint? loadedSpawnId)
+        private const int CampfireTypeStandard = 0;
+        private const int CampfireTypeGoldenPath = 1;
+
+        internal async Task ResetOrLaunchMap(uint? loadedMapId, uint? loadedSpawnId, bool loadedStoryComplete = false, bool restartMission = true)
         {
             if (!loadedMapId.HasValue || loadedMapId.Value <= 0)
                 return;
 
-            var state = Engine.ResolveGameStateStuff();
-            this.RemoteProcess.ReadAt<uint>(state + 0xe887c, out var curr);
+            if (this.offsets.ResolveGameStateStuff == null)
+            {
+                this.logger.LogWarning("Map relaunch skipped: ResolveGameStateStuff is not mapped for this build");
+                return;
+            }
 
-            if (curr == loadedMapId)
+            var state = Engine.ResolveGameStateStuff();
+            var mapIdOffset = this.offsets.CurrentMapIdOffset != 0 ? this.offsets.CurrentMapIdOffset : 0xe887c;
+            this.RemoteProcess.ReadAt<uint>(state + mapIdOffset, out var curr);
+
+            if (curr == loadedMapId || this.offsets.RestartMission == null)
             {
                 Engine.map_reset();
+                return;
             }
-            else
+
+            if (this.offsets.Campfire_StartLevelFromType == null || this.offsets.Engine_GetCurrentTime == null)
             {
+                if (restartMission)
+                    Engine.RestartMission();
+                return;
+            }
+
+            if (loadedStoryComplete)
+            {
+                // nothing left to restart, so just go to the open world campfire
+                Engine.Campfire_StartLevelFromType(CampfireTypeStandard);
+                return;
+            }
+
+            // current patch only picks up the loaded mission after a reload, so reload first and restart after
+            var before = (long)Engine.Engine_GetCurrentTime();
+            Engine.Campfire_StartLevelFromType(CampfireTypeGoldenPath);
+
+            if (!restartMission)
+                return;
+
+            if (!await WaitForLevelReload(before, TimeSpan.FromSeconds(90)))
+            {
+                this.logger.LogWarning("Map relaunch: the level didn't reload in time; RestartMission skipped");
+                return;
+            }
+
+            // give the mission scripts a sec to pick the mission
+            await Task.Delay(TimeSpan.FromSeconds(3));
+
+            using (await StartExclusiveOperation())
+            {
+                this.PrepareForScriptCalls();
                 Engine.RestartMission();
             }
+        }
+
+        // current time drops on a reload, then starts ticking again
+        private async Task<bool> WaitForLevelReload(long before, TimeSpan timeout)
+        {
+            var deadline = DateTimeOffset.UtcNow + timeout;
+            var sawReset = false;
+            long last = -1;
+
+            while (DateTimeOffset.UtcNow < deadline)
+            {
+                await Task.Delay(250);
+
+                long now;
+                using (await StartExclusiveOperation())
+                {
+                    this.PrepareForScriptCalls();
+                    now = (long)Engine.Engine_GetCurrentTime();
+                }
+
+                if (!sawReset)
+                {
+                    sawReset = now == 0 || now < before;
+                }
+                else if (now > 0 && last > 0 && now > last)
+                {
+                    return true;
+                }
+
+                last = now;
+            }
+
+            return false;
         }
 
         internal async Task TogglePlayerNoClip()
@@ -913,7 +1060,7 @@ namespace InfiniteTool.GameInterop
             await Operation($"Noclip [{(!val ? "ON" : "OFF")}]", () =>
             {
                 var player = Engine.player_get(0);
-                Engine.object_set_physics(player, val);
+                SetObjectPhysics(player, val);
             });
         }
 
@@ -932,19 +1079,50 @@ namespace InfiniteTool.GameInterop
             return (flags & 0x100) != 0;
         }
 
+        // current patch inlines the game time accessor, so resolve it the same way the engine does
+        private nint GetGameTimeGlobalsAddress()
+        {
+            if (this.offsets.GameTimeGlobalsResolverImport != 0)
+            {
+                return ResolveObfuscatedSubsystem(
+                    this.offsets.GameTimeGlobalsResolverImport,
+                    this.offsets.GameTimeGlobalsIndex,
+                    (ulong)this.offsets.GameTimeGlobalsDecodeKey);
+            }
+
+            return Engine.GetGameTimeGlobalsAddress();
+        }
+
+        // resolver returns an obfuscated pointer, decoded as ROTR(ptr, 16) ^ key (key is per build)
+        private nint ResolveObfuscatedSubsystem(nint resolverImportRva, nint indexGlobalRva, ulong decodeKey)
+        {
+            var baseOffset = this.RemoteProcess.GetBaseOffset();
+            this.RemoteProcess.ReadAt<nint>(baseOffset + resolverImportRva, out var resolverFn);
+            this.RemoteProcess.ReadAt<int>(baseOffset + indexGlobalRva, out var index);
+
+            var result = this.RemoteProcess.CallFunctionAt<nint>(resolverFn, (nint)index,
+                null, null, null, null, null, null, null, null, null, null);
+            ulong encoded = (ulong)(long)result.Item2;
+            if (encoded == 0)
+                return 0;
+
+            ulong decoded = ((encoded >> 16) | (encoded << 48)) ^ decodeKey;
+            return (nint)decoded;
+        }
+
         internal async Task ToggleSlowMo()
         {
             var val = SlowMoActivated();
             await Operation($"SlowMo [{(!val ? "ON" : "OFF")}]", () =>
             {
-                var addr = Engine.GetGameTimeGlobalsAddress();
+                var addr = GetGameTimeGlobalsAddress();
                 this.RemoteProcess.WriteAt<float>(addr + GameTimeGlobals.TickRateReciprocalOffset, val ? 1f/60f : 1f / 120f);
             });
         }
 
         internal bool SlowMoActivated()
         {
-            this.RemoteProcess.ReadAt<GameTimeGlobals>(Engine.GetGameTimeGlobalsAddress(), out var timeGlobals);
+            this.RemoteProcess.ReadAt<GameTimeGlobals>(GetGameTimeGlobalsAddress(), out var timeGlobals);
             return timeGlobals.TickRateReciprocal < 0.016f;
         }
 
@@ -953,14 +1131,14 @@ namespace InfiniteTool.GameInterop
             var val = FastMoActivated();
             await Operation($"FastMo [{(!val ? "ON" : "OFF")}]", () =>
             {
-                var addr = Engine.GetGameTimeGlobalsAddress();
+                var addr = GetGameTimeGlobalsAddress();
                 this.RemoteProcess.WriteAt<float>(addr + GameTimeGlobals.GameTimeMultiplierOffset, val ? 1 : 3);
             });
         }
 
         internal bool FastMoActivated()
         {
-            this.RemoteProcess.ReadAt<GameTimeGlobals>(Engine.GetGameTimeGlobalsAddress(), out var timeGlobals);
+            this.RemoteProcess.ReadAt<GameTimeGlobals>(GetGameTimeGlobalsAddress(), out var timeGlobals);
             return timeGlobals.GameTimeMultiplier > 1;
         }
 

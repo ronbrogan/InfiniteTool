@@ -121,6 +121,11 @@ namespace InfiniteTool
             this.Game.MapResetOnLoad = !this.Game.MapResetOnLoad;
         }
 
+        public void toggleRestartMissionOnLoad(object? sender, PointerReleasedEventArgs e)
+        {
+            this.Game.RestartMissionOnLoad = !this.Game.RestartMissionOnLoad;
+        }
+
         public void ToggleAdvancedMode(object? sender, PointerReleasedEventArgs args)
         {
             this.Game.AdvancedMode = !this.Game.AdvancedMode;

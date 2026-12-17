@@ -210,6 +210,10 @@
 								<CheckBox IsChecked="{Binding MapResetOnLoad}"/>
 								<Label Margin="2" Content="Reset map after load"/>
 							</StackPanel>
+							<StackPanel Margin="2" PointerReleased="toggleRestartMissionOnLoad" Orientation="Horizontal" IsEnabled="{Binding MapResetOnLoad}">
+								<CheckBox IsChecked="{Binding RestartMissionOnLoad}"/>
+								<Label Margin="2" Content="Restart mission after load"/>
+							</StackPanel>
                         </StackPanel>
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                             <Button Content="Refresh" Margin="5,0,0,0" Click="refreshPersistence_Click"></Button>

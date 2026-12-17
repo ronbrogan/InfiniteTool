@@ -17,16 +17,8 @@ namespace InfiniteTool.Formats
     [JsonSerializable(typeof(Tags))]
     [JsonSerializable(typeof(Credentials.Credential))]
     [JsonSerializable(typeof(List<Credentials.Credential>))]
-    [JsonSerializable(typeof(Dictionary<string, Dictionary<string, DirectWrite[]>>))]
     public partial class Json : JsonSerializerContext
     {
-
-        public static Dictionary<string, Dictionary<string, DirectWrite[]>>? DeserializeDirectActions(Stream json)
-        {
-            return (Dictionary<string, Dictionary<string, DirectWrite[]>>?)JsonSerializer.Deserialize(
-                json, typeof(Dictionary<string, Dictionary<string, DirectWrite[]>>), Default);
-        }
-
 
         public static Tags DeserializeTags(Stream json)
         {

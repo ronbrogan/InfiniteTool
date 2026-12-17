@@ -11,39 +11,24 @@ namespace InfiniteTool.GameInterop
 {
     public enum HaloProcessKind
     {
-        /// <summary>The image path could not be read, so the process is left alone.</summary>
         Unknown,
-
-        /// <summary>The campaign, which current builds run as their own executable under subgames\.</summary>
         Campaign,
 
-        /// <summary>A build from before Easy Anti-Cheat was added (single HaloInfinite.exe, no EasyAntiCheat folder).</summary>
+        // pre-EAC single exe builds
         Legacy,
 
-        /// <summary>The Easy Anti-Cheat bootstrapper, which is also named HaloInfinite.exe.</summary>
         AntiCheatLauncher,
-
-        /// <summary>The main game (multiplayer, Forge, custom games), which runs under Easy Anti-Cheat.</summary>
         AntiCheatProtected,
     }
 
     public sealed record HaloProcessInfo(Process Process, string? ImagePath, HaloProcessKind Kind)
     {
-        /// <summary>Only processes that are not protected by Easy Anti-Cheat are ever opened.</summary>
+        // never touch anything EAC protected
         public bool CanAttach => Kind == HaloProcessKind.Campaign || Kind == HaloProcessKind.Legacy;
     }
 
-    /// <summary>
-    /// Finds running Halo Infinite processes and works out which one the tool may attach to.
-    ///
-    /// Current Steam builds run up to three processes that are all named HaloInfinite.exe:
-    ///   &lt;root&gt;\HaloInfinite.exe                         Easy Anti-Cheat bootstrapper
-    ///   &lt;root&gt;\game\HaloInfinite.exe                    main game, protected by Easy Anti-Cheat
-    ///   &lt;root&gt;\subgames\CampaignS1\HaloInfinite.exe     campaign (no Easy Anti-Cheat)
-    /// Only the campaign (or an old single-exe build) is attached to. The others are identified from
-    /// their image path alone, which needs only PROCESS_QUERY_LIMITED_INFORMATION, so the tool never
-    /// asks them for read access, let alone injects into them.
-    /// </summary>
+    // steam builds run the EAC launcher, the main game and the campaign all as HaloInfinite.exe.
+    // the others are only ever identified by their image path, we never open them
     public static class HaloProcesses
     {
         public const string ProcessName = "HaloInfinite";
@@ -62,7 +47,6 @@ namespace InfiniteTool.GameInterop
             return found;
         }
 
-        /// <summary>The process to attach to: prefer the campaign, then the newest.</summary>
         public static HaloProcessInfo? FindAttachable()
         {
             return Find()
@@ -82,12 +66,9 @@ namespace InfiniteTool.GameInterop
             if (dir == null)
                 return HaloProcessKind.Unknown;
 
-            // The bootstrapper sits next to the EasyAntiCheat folder.
             if (Directory.Exists(Path.Combine(dir, EacFolderName)))
                 return HaloProcessKind.AntiCheatLauncher;
 
-            // The protected game ships the EOS SDK (which carries the anti-cheat client) and is the
-            // executable named in EasyAntiCheat\Settings.json.
             if (File.Exists(Path.Combine(dir, EosSdkFileName)) || IsEacTarget(fullPath))
                 return HaloProcessKind.AntiCheatProtected;
 
@@ -98,7 +79,6 @@ namespace InfiniteTool.GameInterop
             return HaloProcessKind.Legacy;
         }
 
-        /// <summary>True if an EasyAntiCheat\Settings.json up to two folders above names this executable.</summary>
         private static bool IsEacTarget(string fullPath)
         {
             var root = Directory.GetParent(fullPath);
@@ -110,8 +90,7 @@ namespace InfiniteTool.GameInterop
 
                 try
                 {
-                    // Settings.json isn't strict JSON (it contains "game\HaloInfinite.exe" with a bare
-                    // backslash), so pull the value out with a regex instead of a JSON parser.
+                    // not valid json (bare backslash in the path), so just regex it
                     var m = Regex.Match(File.ReadAllText(settings), "\"executable\"\\s*:\\s*\"([^\"]+)\"");
                     if (m.Success)
                     {
