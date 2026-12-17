@@ -149,6 +149,9 @@ namespace InfiniteTool
 
         public bool MapResetOnLoad { get; set; } = true;
 
+        // off = still reload on a different map, but let the player restart the mission themselves
+        public bool RestartMissionOnLoad { get; set; } = true;
+
         public bool ShouldPersistToggles { get; set; }
 
         public bool ShouldEnforceEquipment { get; set; }
@@ -356,22 +359,10 @@ namespace InfiniteTool
 
             async Task EnforceEquipment(nint player)
             {
-                var p = this.Persistence.GetEquipementRefreshPersistence();
+                if (this.Instance.GetCurrentOffsets()?.Unit_GetEquipmentIndexByAbilityType == null)
+                    return;
 
-                var walllevel = p.First(e => e.KeyName == "schematic_wall");
-
-                if (walllevel.GlobalValue != 0)
-                {
-                    // we should have dropwall
-                    var dropwallIndex = this.Instance.Engine.Unit_GetEquipmentIndexByAbilityType(player, 0);
-
-                    if (dropwallIndex == -1)
-                    {
-                        // we don't have a dropwall tho
-
-                        await this.Persistence.RefreshEquipment();
-                    }
-                }
+                await this.Persistence.EnforceDropWall(player);
             }
 
             void PersistToggleStates()
@@ -486,6 +477,7 @@ namespace InfiniteTool
 
             uint? loadedMapId = null;
             uint? loadedSpawnId = null;
+            var loadedStoryComplete = false;
 
             if (result != null)
             {
@@ -494,12 +486,13 @@ namespace InfiniteTool
 
                 loadedMapId = prog.Entries.FirstOrDefault(e => e.KeyName == PersistenceKeys.CampfireMapId)?.GlobalValue;
                 loadedSpawnId = prog.Entries.FirstOrDefault(e => e.KeyName == PersistenceKeys.CampfireSpawnId)?.GlobalValue;
+                loadedStoryComplete = prog.Entries.FirstOrDefault(e => e.KeyName == "campfire_golden_path_complete")?.GlobalValue == 1;
 
                 this.Persistence.SetProgress(prog.Entries);
             }
 
             if (this.MapResetOnLoad)
-                this.Instance.ResetOrLaunchMap(loadedMapId, loadedSpawnId);
+                await this.Instance.ResetOrLaunchMap(loadedMapId, loadedSpawnId, loadedStoryComplete, this.RestartMissionOnLoad);
         }
     }
 }

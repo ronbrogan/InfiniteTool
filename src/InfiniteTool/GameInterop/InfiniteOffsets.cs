@@ -35,6 +35,8 @@ namespace InfiniteTool
         [ParamNames("obj", "value")]
         public FunVoid<nint, bool> object_set_physics { get; set; }
 
+        public nint SetObjectPhysicsWorker { get; set; }
+
         public Ptr<CheckpointInfo> CheckpointInfo { get; set; }
 
         [ParamNames("objectId", "value")]
@@ -42,6 +44,9 @@ namespace InfiniteTool
 
         [ParamNames("objectId")]
         public Fun<nint, bool> Object_GetObjectCannotTakeDamage { get; set; }
+
+        public nint ObjectDatumResolver { get; set; }
+        public nint SetCannotTakeDamageWorker { get; set; }
 
         [ParamNames("zero", "resultAddress", "stringAddress")]
         public FunVoid<int, nint, nint> Persistence_TryCreateKeyFromString { get; set; }
@@ -83,12 +88,17 @@ namespace InfiniteTool
 
         public Fun<nint> GetGameTimeGlobalsAddress { get; set; }
 
+        public nint GameTimeGlobalsResolverImport { get; set; }
+        public nint GameTimeGlobalsIndex { get; set; }
+        public nint GameTimeGlobalsDecodeKey { get; set; }
+
         public FunVoid map_reset { get; set; }
 
         public FunVoid RestartMission { get; set; }
 
         public Fun<nint> ResolveGameStateStuff { get; set; }
 
+        public nint CurrentMapIdOffset { get; set; }
 
         public Fun<nint> GetGameStateFlagsBase { get; set; }
         public nint CheatsEnabledOffset { get; set; }
@@ -108,6 +118,10 @@ namespace InfiniteTool
         public Ptr<RuntimePersistenceBlock> RuntimePersistence { get; set; }
 
         public Ptr<nint> ThreadLocalStaticInitializer { get; set; }
+
+        public nint StaticTlsSlotOffset { get; set; }
+
+        public nint StaticTlsThreadFlagOffset { get; set; }
 
         public Fun<nint> Engine_GetCurrentTime { get; set; }
 
@@ -183,6 +197,22 @@ namespace InfiniteTool
 
         [ParamNames("skullId")]
         public Fun<int, bool> is_skull_active { get; set; }
+
+        public nint SkullIdOffset { get; set; }
+        public nint SkullOptionsWordOffset { get; set; }
+        public Fun<nint> GetSkullStateBase { get; set; }
+        public nint SkullRuntimeWordOffset { get; set; }
+
+        [ParamNames("runtimeSkullWord")]
+        public FunVoid<nint> ApplySkullState { get; set; }
+
+        public Fun<nint> GetFireTeamLeader { get; set; }
+
+        [ParamNames("zero", "playerPointer", "keyPointer", "valuePointer")]
+        public FunVoid<int, nint, nint, nint> Persistence_SetLongKeyForParticipant { get; set; }
+
+        [ParamNames("campfireType")]
+        public FunVoid<int> Campfire_StartLevelFromType { get; set; }
 
         public FunVoid composer_debug_cinematic_skip { get; set; }
 

@@ -1,0 +1,83 @@
+{
+  "ThreadTable": "0x3ED0110",
+  "ThreadLocalStaticInitializer": "0x398b9f8",
+  "StaticTlsSlotOffset": "0x10",
+  "StaticTlsThreadFlagOffset": "0x130",
+
+  "game_save_fast": "0x237fc40",
+  "game_revert": "0x1c80498",
+  "map_reset": "0x1c80348",
+  "player_get": "0x21bbff8",
+  "object_set_shield": "0x21bbbf0",
+  "ai_enable": "0x1f78a44",
+  "ai_kill_all": "0x1fa5238",
+  "game_difficulty": "0x211eb24",
+  "composer_debug_cinematic_skip": "0x213e280",
+  "cinematic_in_progress": "0x43b528",
+  "ai_enabled": "0xd0320c",
+  "game_save_is_valid": "0x11a0530",
+  "composer_show_scene_is_playing": "0x213f998",
+  "ObjectDatumResolver": "0x431318",
+  "SetCannotTakeDamageWorker": "0xbffe3c",
+  "Engine_GetCurrentTime": "0xc7da9c",
+  "TacMapClosedFlag": "0x3d19a8c",
+  "MainMenuScenarioName": "0x41ea438",
+  "LoadScreenActive": "0xad4a60",
+  "Level_IsCurrentNameEqual": "0xf80ce4",
+  "CheckpointInfo": "0x41e0710",
+  "is_skull_active": "0x4aae64",
+
+  "GameTimeGlobalsResolverImport": "0x2ea0980",
+  "GameTimeGlobalsIndex": "0x46cb418",
+  "GameTimeGlobalsDecodeKey": "0x6ac113abd745eac1",
+
+  "GetMessageBuffer": "0x12f80c0",
+  "GetMessageBufferSlot": "0x12f77e0",
+  "ShowMessage": "0x12fa550",
+
+  "Object_GetObjectCannotTakeDamage": "0x245f7c0",
+
+  "Unit_RefillAmmo": "0x2461e30",
+  "Unit_GetEquipmentIndexByAbilityType": "0x2481508",
+  "Object_PlaceTagAtObjectLocation": "0x24758bc",
+  "Unit_RefillGrenades": "0x2461f5c",
+
+  "GetGameStateFlagsBase": "0x4c3640",
+  "CheatsEnabledOffset": "0x241",
+  "CheatsAreEnabled": "0x5bfcd4",
+  "ResolveCheatFlagsLocation": "0xc4e220",
+  "FlycamEnabledOffset": "0xdd0",
+  "PancamEnabledOffset": "0xdd2",
+  "FlycamIsEnabled": "0xd529e4",
+
+  "ResolveObjectPointer": "0x4327a0",
+  "SetObjectPhysicsWorker": "0xb928cc",
+
+  "Persistence_BatchTryCreateKeysFromStrings": "0xba32a0",
+  "Persistence_TryCreateKeyFromString": "0xe646c8",
+  "Persistence_SetBoolKey": "0x104d2e4",
+  "Persistence_SetByteKey": "0xfa1d24",
+  "Persistence_SetLongKey": "0xf311a0",
+  "Persistence_BatchGetBoolKeys": "0x23f959c",
+  "Persistence_BatchGetByteKeys": "0xba2248",
+  "Persistence_BatchGetLongKeys": "0x23f9568",
+  "Persistence_BatchSetBoolKeys": "0x23f9d64",
+  "Persistence_BatchSetByteKeys": "0x23f9530",
+  "Persistence_BatchSetLongKeys": "0x23f9260",
+  "Persistence_BatchRemoveBoolKeyOverrides": "0x23f9488",
+  "Persistence_BatchRemoveByteKeyOverrides": "0x23f9c7c",
+  "Persistence_BatchRemoveLongKeyOverrides": "0x23f9fec",
+  "GetFireTeamLeader": "0xa3ecb0",
+  "Persistence_SetLongKeyForParticipant": "0xf6337c",
+
+  "ResolveGameStateStuff": "0x43e3b4",
+  "CurrentMapIdOffset": "0xe8914",
+  "RestartMission": "0x2202718", // restarts whatever mission the scripts think is active, see ResetOrLaunchMap
+  "Campfire_StartLevelFromType": "0x23f40b8",
+
+  "SkullIdOffset": "0x1", // skull enum has a reserved slot at bit 0 on this build
+  "SkullOptionsWordOffset": "0xe045e",
+  "GetSkullStateBase": "0x90c820",
+  "SkullRuntimeWordOffset": "0xa0",
+  "ApplySkullState": "0xbc8bfc"
+}

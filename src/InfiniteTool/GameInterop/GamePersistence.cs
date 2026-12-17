@@ -97,10 +97,27 @@ namespace InfiniteTool.GameInterop
                     }
                 }
 
+                // only on current patch, so don't let it force a re-bootstrap when it's missing
+                this.equipmentPointErrorKey = null;
+                var corrKeyList = allocator.AllocateList<nint>(1);
+                var corrInList = allocator.AllocateList<nint>(1);
+                corrInList.AddAsciiStrings(allocator, new[] { EquipmentPointErrorKeyName });
+                corrInList.SyncTo();
+                this.engine.Persistence_BatchTryCreateKeysFromStrings(0, corrKeyList, corrInList);
+                corrKeyList.SyncFrom();
+                if (corrKeyList.Count() == 1)
+                {
+                    var corrVal = corrKeyList.GetValues(0, 1)[0];
+                    if ((byte)(corrVal >> 32) == 1)
+                    {
+                        this.equipmentPointErrorKey = unchecked((uint)corrVal);
+                    }
+                }
+
                 allocator.Reclaim(zero: true);
 
                 this.allocator = allocator;
-                
+
             }
             catch
             {
@@ -162,6 +179,29 @@ namespace InfiniteTool.GameInterop
             public byte Wall_Upgrade_Level  { get; set; }
             public byte Sensor_Upgrade_Level { get; set; }
             public byte Shield_Upgrade_Level { get; set; }
+        }
+
+        // collectibleStateEnum.collected
+        private const uint CollectibleCollected = 10;
+
+        // EQUIPMENT_ABILITY_TYPE.Spawner, aka dropwall
+        private const int AbilityTypeSpawner = 0;
+
+        public async Task<bool> EnforceDropWall(nint playerUnit)
+        {
+            var p = this.GetEquipementRefreshPersistence();
+            var schematic = p.FirstOrDefault(e => e.KeyName == "schematic_wall")?.GlobalValue ?? 0;
+            var makovich = p.FirstOrDefault(e => e.KeyName == "spartan_makovich")?.GlobalValue ?? 0;
+
+            // current patch never sets schematic_wall, makovich is what actually unlocks it
+            if (schematic == 0 && makovich != CollectibleCollected)
+                return false;
+
+            if (engine.Unit_GetEquipmentIndexByAbilityType(playerUnit, AbilityTypeSpawner) != -1)
+                return false;
+
+            await this.RefreshEquipment();
+            return true;
         }
 
         public async Task RefreshEquipment()
@@ -287,6 +327,9 @@ namespace InfiniteTool.GameInterop
         {
             this.EnsureBoostrapped();
 
+            // do this first, changing the core keys kicks off a recalc that needs to see it
+            this.ApplyEquipmentPointCorrection(entries);
+
             var boolSet = new List<(uint key, uint globalVal, uint participantVal, bool needsOverride)>();
             var byteSet = new List<(uint key, uint globalVal, uint participantVal, bool needsOverride)>();
             var longSet = new List<(uint key, uint globalVal, uint participantVal, bool needsOverride)>();
@@ -383,6 +426,101 @@ namespace InfiniteTool.GameInterop
                 // Body isn't required as outputs seem to be allocated by the engine?
                 return allocator.Allocate(BlamEngineList<nint>.GetRequiredSize(0).header);
             }
+        }
+
+        private const string EquipmentPointErrorKeyName = "Equipment_Points_Error_Correction";
+        private uint? equipmentPointErrorKey;
+
+        private static readonly string[] SpartanCoreKeys = new[]
+        {
+            "core_angelfood", "core_beignet", "core_cannoli", "core_danish", "core_empanada", "core_fritter",
+            "core_gingerbread", "core_honeycomb", "core_jellyroll", "core_keylime", "core_muffin", "core_pancake",
+            "core_strudel", "core_turnover", "core_victoria", "core_waffle", "core_zeppole", "core_amandine",
+            "core_brownie", "core_cake", "core_donut", "core_eclair", "core_fudge", "core_gelato", "core_haupia",
+            "core_icecream", "core_jaffa", "core_kolache", "core_lemonbar", "core_mochi", "core_napoleon",
+            "core_pudding", "core_rosette", "core_sundae", "core_tart", "core_waldorf", "core_stroopwafel",
+            "core_gummyworm", "core_hottoddy", "core_kitkat", "core_rockcandy", "core_meltaway", "core_shortbread",
+            "core_biscotti", "core_dreampie",
+        };
+
+        private static readonly string[] UpgradeLevelKeys = new[]
+        {
+            "Grapple_Upgrade_Level", "Shield_Upgrade_Level", "Sensor_Upgrade_Level", "Wall_Upgrade_Level", "Evade_Upgrade_Level",
+        };
+
+        private static readonly int[] UpgradePathCosts = new[] { 1, 2, 3, 3 };
+
+        // current patch recalcs cores on every load as collected - spent + correction, and bumps the correction
+        // whenever spent > collected. loading a file with upgrades but no cores leaves a huge correction behind,
+        // so set it to whatever gets us back to the loaded value
+        private void ApplyEquipmentPointCorrection(List<ProgressionEntry> entries)
+        {
+            if (this.equipmentPointErrorKey == null || this.allocator == null)
+            {
+                return;
+            }
+
+            var values = new Dictionary<string, uint>();
+            foreach (var e in entries)
+            {
+                values[e.KeyName] = e.GlobalValue;
+            }
+
+            // full loads only
+            if (!values.TryGetValue("Equipment_Points", out var points)
+                || !SpartanCoreKeys.All(values.ContainsKey)
+                || !UpgradeLevelKeys.All(values.ContainsKey))
+            {
+                return;
+            }
+
+            // reclaimed or completed
+            long collected = SpartanCoreKeys.Count(k => values[k] == 6 || values[k] >= 10);
+            long spent = 0;
+            foreach (var k in UpgradeLevelKeys)
+            {
+                var level = Math.Min((int)values[k], UpgradePathCosts.Length);
+                for (var i = 0; i < level; i++)
+                {
+                    spent += UpgradePathCosts[i];
+                }
+            }
+
+            var diff = collected - spent;
+            var correction = (uint)(diff < 0 ? -diff + points : Math.Max(0, points - diff));
+            var key = this.equipmentPointErrorKey.Value;
+
+            lock (this.allocator)
+            {
+                this.instance.PrepareForScriptCalls();
+
+                var keys = allocator.AllocateList<uint>(1);
+                keys.AddValues(new[] { key });
+                var vals = allocator.AllocateList<uint>(1);
+                vals.AddValues(new[] { correction });
+                var results = allocator.AllocateList<uint>(1);
+                engine.Persistence_BatchSetLongKeys(0, results, keys, vals);
+
+                // the script reads the per-player copy
+                var offsets = this.instance.GetCurrentOffsets();
+                if (offsets?.GetFireTeamLeader != null && offsets.Persistence_SetLongKeyForParticipant != null)
+                {
+                    var player = unchecked((uint)engine.GetFireTeamLeader());
+                    if (player != 0 && player != 0xFFFFFFFF)
+                    {
+                        var args = allocator.Allocate(12);
+                        this.process.WriteAt<uint>(args, player);
+                        this.process.WriteAt<uint>(args + 4, key);
+                        this.process.WriteAt<uint>(args + 8, correction);
+                        engine.Persistence_SetLongKeyForParticipant(0, args, args + 4, args + 8);
+                    }
+                }
+
+                allocator.Reclaim(zero: true);
+            }
+
+            this.logger.LogInformation("Spartan Cores: collected {Collected}, spent {Spent}, loaded {Points} -> {Key} = {Correction}",
+                collected, spent, points, EquipmentPointErrorKeyName, correction);
         }
 
         [AddINotifyPropertyChangedInterface]
